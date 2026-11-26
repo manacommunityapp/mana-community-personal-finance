@@ -419,6 +419,52 @@ public class PersonalFinanceService {
         recurringRepo.save(recurring);
     }
 
+    @Transactional
+    public List<TransactionResponse> processDueRecurringTransactions(LocalDate asOfDate) {
+        LocalDate targetDate = asOfDate != null ? asOfDate : LocalDate.now();
+        List<FinanceRecurringTxn> dueList = recurringRepo.findByActiveTrueAndNextDueDateLessThanEqual(targetDate);
+        List<TransactionResponse> generated = new ArrayList<>();
+
+        for (FinanceRecurringTxn r : dueList) {
+            FinanceTransaction txn = FinanceTransaction.builder()
+                    .userId(r.getUserId())
+                    .account(r.getAccount())
+                    .txnType(r.getTxnType())
+                    .amount(r.getAmount())
+                    .category(r.getCategory())
+                    .txnDate(r.getNextDueDate())
+                    .description("Recurring: " + (r.getDescription() != null ? r.getDescription() : "Auto-generated"))
+                    .payee(r.getPayee())
+                    .recurringInstance(true)
+                    .build();
+
+            FinanceTransaction saved = txnRepo.save(txn);
+            updateAccountBalance(r.getAccount(), r.getTxnType(), r.getAmount(), true);
+            generated.add(toTxnResponse(saved));
+
+            // Advance next due date
+            LocalDate nextDate = advanceDueDate(r.getNextDueDate(), r.getFrequency());
+            if (r.getEndDate() != null && nextDate.isAfter(r.getEndDate())) {
+                r.setActive(false);
+            } else {
+                r.setNextDueDate(nextDate);
+            }
+            recurringRepo.save(r);
+        }
+        return generated;
+    }
+
+    private LocalDate advanceDueDate(LocalDate current, FinanceBill.RecurrencePeriod frequency) {
+        if (frequency == null) return current.plusMonths(1);
+        return switch (frequency) {
+            case WEEKLY -> current.plusWeeks(1);
+            case MONTHLY -> current.plusMonths(1);
+            case QUARTERLY -> current.plusMonths(3);
+            case YEARLY -> current.plusYears(1);
+            default -> current.plusMonths(1);
+        };
+    }
+
     // ── Summary / Dashboard ─────────────────────────────────────────
 
     @Transactional(readOnly = true)
