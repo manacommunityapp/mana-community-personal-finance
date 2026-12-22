@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -17,7 +18,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import javax.crypto.SecretKey;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
@@ -38,13 +41,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         .parseSignedClaims(token)
                         .getPayload();
 
-                Long userId = claims.get("userId", Long.class);
-                String email = claims.getSubject();
+                Long userId = resolveUserId(claims);
+                String email = claims.get("email", String.class);
+                if (email == null) {
+                    email = claims.getSubject();
+                }
 
                 if (userId != null) {
                     AuthenticatedUser principal = new AuthenticatedUser(userId, email);
                     UsernamePasswordAuthenticationToken auth =
-                            new UsernamePasswordAuthenticationToken(principal, null, Collections.emptyList());
+                            new UsernamePasswordAuthenticationToken(principal, null, resolveAuthorities(claims));
                     SecurityContextHolder.getContext().setAuthentication(auth);
                 }
             } catch (Exception ignored) {
@@ -52,6 +58,36 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             }
         }
         filterChain.doFilter(request, response);
+    }
+
+    private static Long resolveUserId(Claims claims) {
+        Object raw = claims.get("userId");
+        if (raw == null) raw = claims.get("uid");
+        if (raw instanceof Number n) return n.longValue();
+        if (raw instanceof String s && s.matches("\\d+")) return Long.parseLong(s);
+        String sub = claims.getSubject();
+        if (sub != null && sub.matches("\\d+")) return Long.parseLong(sub);
+        return null;
+    }
+
+    private static List<SimpleGrantedAuthority> resolveAuthorities(Claims claims) {
+        List<SimpleGrantedAuthority> list = new ArrayList<>();
+        Object roles = claims.get("roles");
+        if (roles instanceof Collection<?> col) {
+            for (Object r : col) {
+                if (r != null && !r.toString().isBlank()) {
+                    String s = r.toString().trim().toUpperCase();
+                    list.add(new SimpleGrantedAuthority(s.startsWith("ROLE_") ? s : "ROLE_" + s));
+                }
+            }
+        }
+        Object single = claims.get("role");
+        if (single != null && !single.toString().isBlank()) {
+            String s = single.toString().trim().toUpperCase();
+            SimpleGrantedAuthority ga = new SimpleGrantedAuthority(s.startsWith("ROLE_") ? s : "ROLE_" + s);
+            if (!list.contains(ga)) list.add(ga);
+        }
+        return list;
     }
 
     private String extractToken(HttpServletRequest request) {
